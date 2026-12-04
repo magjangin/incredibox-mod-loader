@@ -2,17 +2,27 @@
   if (window.IncrediboxModLoader) return;
 
   const init = window.__INCREDIBOX_MODLOADER_INIT__ || {
-    version: '0.3.1',
+    version: '0.4.0',
     mods: [],
     apkMods: [],
+    pcPacks: [],
+    config: { startWindowed: true, showBadge: true },
     isApkMode: false,
     pcIndexUrl: '',
+    pcAppBaseUrl: '',
+  };
+
+  const bridge = window.__ML_BRIDGE__ || null;
+  const loaderCfg = {
+    startWindowed: init.config ? init.config.startWindowed !== false : true,
+    showBadge: init.config ? init.config.showBadge !== false : true,
   };
 
   const api = {
     version: init.version,
     mods: [],
     apkMods: init.apkMods || [],
+    pcPacks: init.pcPacks || [],
     isApkMode: Boolean(init.isApkMode),
     logs: [],
     log(modId, ...args) {
@@ -26,10 +36,21 @@
         window.location.href = found.entryUrl;
       }
     },
+    launchPcPack(version) {
+      if (init.pcAppBaseUrl && version) {
+        window.location.href = `${init.pcAppBaseUrl}?v=${encodeURIComponent(String(version))}`;
+      }
+    },
     backToPc() {
       if (init.pcIndexUrl) {
         window.location.href = init.pcIndexUrl;
       }
+    },
+    toggleFullscreen() {
+      if (bridge && typeof bridge.toggleFullscreen === 'function') {
+        return bridge.toggleFullscreen();
+      }
+      return Promise.resolve(false);
     },
     toggleOverlay() {
       const el = document.getElementById('incredibox-modloader-overlay');
@@ -47,6 +68,14 @@
       /[&<>"']/g,
       (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]
     );
+
+  // Ensure error dialogs always appear above #fade-all (z-index: 5 vs #pop-dialog z-index: 3).
+  if (!document.getElementById('incredibox-modloader-common-css')) {
+    const commonStyle = document.createElement('style');
+    commonStyle.id = 'incredibox-modloader-common-css';
+    commonStyle.textContent = '.box-popup#pop-dialog.show { z-index: 1000 !important; }';
+    document.head.appendChild(commonStyle);
+  }
 
   // Screen scale & fullscreen helpers for APK mode (100-char / 10-polo layouts)
   const SCALE_KEY = 'incredibox_modloader_apk_scale';
@@ -373,6 +402,7 @@
   badge.id = 'incredibox-modloader-badge';
   badge.textContent = `ModLoader v${api.version} (${api.mods.length} JS, ${api.apkMods.length} APK) [F10]`;
   Object.assign(badge.style, {
+    display: loaderCfg.showBadge ? 'block' : 'none',
     position: 'fixed',
     bottom: '8px',
     left: '8px',
@@ -399,19 +429,35 @@
     position: 'fixed',
     top: '48px',
     left: '48px',
-    width: '390px',
-    maxHeight: '75vh',
+    width: '420px',
+    maxHeight: '80vh',
     overflowY: 'auto',
     zIndex: '999999',
     padding: '14px',
     borderRadius: '10px',
-    background: 'rgba(15, 18, 25, 0.94)',
+    background: 'rgba(15, 18, 25, 0.95)',
     color: '#f8fafc',
     fontFamily: 'system-ui, -apple-system, sans-serif',
     fontSize: '13px',
-    boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
+    boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
     border: '1px solid rgba(255,255,255,0.18)',
   });
+
+  const pcDirectPacks = (api.pcPacks || []).filter((p) => !p.isApkRedirect);
+  const pcPackRows = pcDirectPacks.length
+    ? pcDirectPacks
+        .map(
+          (p) =>
+            `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 8px;margin-top:6px;border-radius:6px;background:rgba(255,255,255,0.07);">
+              <div style="min-width:0;">
+                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(p.name)}</div>
+                <div style="font-size:11px;opacity:0.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">v${escapeHtml(p.version)}${p.sizeMB ? ` • ${escapeHtml(p.sizeMB)} MB` : ''}${p.crew ? ` • ${escapeHtml(p.crew)}` : ''}</div>
+              </div>
+              <button data-pc-pack="${escapeHtml(p.version)}" style="flex-shrink:0;padding:5px 11px;border:none;border-radius:6px;background:#38bdf8;color:#082f49;font-weight:700;cursor:pointer;">Play</button>
+            </div>`
+        )
+        .join('')
+    : '<div style="margin-top:6px;opacity:0.65;font-size:12px;">No imported PC packs</div>';
 
   const apkRows = api.apkMods.length
     ? api.apkMods
@@ -422,7 +468,7 @@
                 <div style="font-weight:600;">${escapeHtml(m.name)}</div>
                 <div style="font-size:11px;opacity:0.75;">${escapeHtml(m.characters)} chars • ${escapeHtml(m.nbpolo)} polos</div>
               </div>
-              <button data-apk-id="${escapeHtml(m.id)}"style="padding:5px 12px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;">Play</button>
+              <button data-apk-id="${escapeHtml(m.id)}" style="padding:5px 12px;border:none;border-radius:6px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer;">Play</button>
             </div>`
         )
         .join('')
@@ -441,10 +487,28 @@
         .join('')
     : '<div style="margin-top:8px;opacity:0.7;">No JS mods in Mods/</div>';
 
+  const btnStyle = (bg, fg = '#fff') =>
+    `padding:5px 9px;border:none;border-radius:5px;background:${bg};color:${fg};font-size:11px;font-weight:600;cursor:pointer;`;
+
   overlay.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <strong>Incredibox ModLoader v${escapeHtml(api.version)}</strong>
-      <span style="font-size:11px;opacity:0.7;">F10: Toggle | F12: DevTools</span>
+      <span style="font-size:10px;opacity:0.7;">F10 Menu • F11 Full • F12 Dev • F5 Reload</span>
+    </div>
+    <div style="margin-top:10px;padding:8px;border-radius:6px;background:rgba(255,255,255,0.06);">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button id="ml-toggle-windowed" style="${btnStyle(loaderCfg.startWindowed ? '#16a34a' : '#475569')}">Windowed Start: ${loaderCfg.startWindowed ? 'ON' : 'OFF'}</button>
+        <button id="ml-toggle-fullscreen" style="${btnStyle('#334155')}">Fullscreen (F11)</button>
+        <button id="ml-toggle-badge" style="${btnStyle(loaderCfg.showBadge ? '#0284c7' : '#475569')}">Badge: ${loaderCfg.showBadge ? 'ON' : 'OFF'}</button>
+        <button id="ml-reload-page" style="${btnStyle('#334155')}">Reload (F5)</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        <button data-open-path="mods" style="${btnStyle('#1e293b', '#cbd5e1')}">Mods Folder</button>
+        <button data-open-path="apkmods" style="${btnStyle('#1e293b', '#cbd5e1')}">ApkMods</button>
+        <button data-open-path="incredimods" style="${btnStyle('#1e293b', '#cbd5e1')}">Packs</button>
+        <button data-open-path="log" style="${btnStyle('#1e293b', '#cbd5e1')}">Open Log</button>
+        <button id="ml-toggle-devtools" style="${btnStyle('#1e293b', '#cbd5e1')}">DevTools</button>
+      </div>
     </div>
     ${
       api.isApkMode
@@ -459,25 +523,60 @@
           <button id="incredibox-back-pc-btn" style="width:100%;margin-top:8px;padding:7px;border:none;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer;">Back to PC Incredibox</button>`
         : ''
     }
-    <div style="margin-top:12px;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;">APK Mods (Full 100p / Custom Engine)</div>
+    <div style="margin-top:12px;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;">PC Packs (Quick Launch)</div>
+    ${pcPackRows}
+    <div style="margin-top:12px;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;">APK Mods (Custom Engine)</div>
     ${apkRows}
-    <div style="margin-top:14px;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;">JS Mods</div>
+    <div style="margin-top:12px;font-size:11px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.7;">JS Mods</div>
     ${jsRows}
   `;
 
   overlay.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-apk-id]');
-    if (btn) {
-      api.launchApkMod(btn.dataset.apkId);
+    const pcBtn = e.target.closest('button[data-pc-pack]');
+    if (pcBtn) {
+      api.launchPcPack(pcBtn.dataset.pcPack);
       return;
     }
-    if (e.target && e.target.id === 'incredibox-back-pc-btn') {
+    const apkBtn = e.target.closest('button[data-apk-id]');
+    if (apkBtn) {
+      api.launchApkMod(apkBtn.dataset.apkId);
+      return;
+    }
+    const openBtn = e.target.closest('button[data-open-path]');
+    if (openBtn && bridge && typeof bridge.openPath === 'function') {
+      bridge.openPath(openBtn.dataset.openPath);
+      return;
+    }
+    const id = e.target && e.target.id;
+    if (id === 'ml-toggle-windowed') {
+      loaderCfg.startWindowed = !loaderCfg.startWindowed;
+      e.target.textContent = `Windowed Start: ${loaderCfg.startWindowed ? 'ON' : 'OFF'}`;
+      e.target.style.background = loaderCfg.startWindowed ? '#16a34a' : '#475569';
+      if (bridge && typeof bridge.updateConfig === 'function') {
+        bridge.updateConfig({ startWindowed: loaderCfg.startWindowed });
+      }
+    } else if (id === 'ml-toggle-badge') {
+      loaderCfg.showBadge = !loaderCfg.showBadge;
+      badge.style.display = loaderCfg.showBadge ? 'block' : 'none';
+      e.target.textContent = `Badge: ${loaderCfg.showBadge ? 'ON' : 'OFF'}`;
+      e.target.style.background = loaderCfg.showBadge ? '#0284c7' : '#475569';
+      if (bridge && typeof bridge.updateConfig === 'function') {
+        bridge.updateConfig({ showBadge: loaderCfg.showBadge });
+      }
+    } else if (id === 'ml-toggle-fullscreen') {
+      api.toggleFullscreen();
+    } else if (id === 'ml-reload-page') {
+      if (bridge && typeof bridge.reloadPage === 'function') bridge.reloadPage();
+      else window.location.reload();
+    } else if (id === 'ml-toggle-devtools') {
+      if (bridge && typeof bridge.toggleDevTools === 'function') bridge.toggleDevTools();
+    } else if (id === 'incredibox-back-pc-btn') {
       api.backToPc();
-    } else if (e.target && e.target.id === 'incredibox-scale-down') {
+    } else if (id === 'incredibox-scale-down') {
       applyApkScale(Math.max(0.6, apkScale - 0.05));
-    } else if (e.target && e.target.id === 'incredibox-scale-up') {
+    } else if (id === 'incredibox-scale-up') {
       applyApkScale(Math.min(1.0, apkScale + 0.05));
-    } else if (e.target && e.target.id === 'incredibox-scale-reset') {
+    } else if (id === 'incredibox-scale-reset') {
       applyApkScale(0.9);
     }
   });
