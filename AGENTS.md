@@ -10,7 +10,7 @@
 - **Electron Fuses:** `EnableEmbeddedAsarIntegrityValidation=disabled`, `OnlyLoadAppFromAsar=disabled`, `EnableNodeOptionsEnvironmentVariable=enabled`, `EnableNodeCliInspectArguments=enabled`, `RunAsNode=enabled`
 - **Version pinning: none.** Steam appid 1545450, buildid 21134016, `AutoUpdateBehavior 0` (auto-update ON); no DepotDownloader download and no `.acf` lock. An update restores the original `Incredibox_steam.exe` (re-run the installer / `setup-game.ps1`). If an update changes `script.min.js`, the engine patch (§3.0.4) checks that each pattern matches exactly once and otherwise leaves the vanilla script in place, so the game still starts (only >20-icon packs lose their layout).
 - **Runtime backend:** not Unity (no Mono / Il2Cpp). The game logic is obfuscated JavaScript: `resources\app\src\js\script.min.js` (obfuscator.io string array, see §3.0.2 for decoding) and `src/elec-index.js` (main process). Readable copies are made on demand in a scratch folder, never committed.
-- **ModLoader version:** `LOADER_VERSION` in `modloader/main.js` (0.4.0). The installer takes its assembly version from it, and the badge shows it.
+- **ModLoader version:** `LOADER_VERSION` in `modloader/main.js` (0.4.3). The installer takes its assembly version from it, and the badge shows it.
 
 ---
 
@@ -23,7 +23,7 @@
 
 ## 3. Key Files
 - `modloader/main.js` — Main-process bootstrap, `Mods/` scanner, logger (`Mods/modloader.log`), DevTools shortcut, and renderer injector.
-- `modloader/engine-patch.js` — PC engine patch for >20 icons / configurable `nbpolo` (§3.0.4). Pure `patchEngineSource(text)` + `ensurePcEnginePatched(srcDir, logger)`, called by `main.js` before `elec-index.js` loads. `main.js` `require`s it, so every deploy must copy the whole `modloader\` folder (setup and installer both do).
+- `modloader/engine-patch.js` — PC engine patch (V5) for >20 icons / configurable `nbpolo`, async loopback HTTP `userData` streaming, `transitionend`/`animationend` fallback timers, and safe `m4` completion (§3.0.4). Pure `patchEngineSource(text)` + `ensurePcEnginePatched(srcDir, logger)`, called by `main.js` before `elec-index.js` loads. `main.js` `require`s it, so every deploy must copy the whole `modloader\` folder (setup and installer both do).
 - `modloader/preload.js` — Sandbox-safe preload (uses only `require('electron')`) registered via `session.setPreloads` / `registerPreloadScript` alongside the game's original `src/elec-preload.js` to expose `window.__ML_BRIDGE__` IPC helpers.
 - `modloader/renderer.js` — Renderer `window.IncrediboxModLoader` API, CSS/JS mod executor, bottom-left badge (toggleable), `F10` overlay (windowed-start / badge / fullscreen / reload / DevTools / folder shortcuts / PC packs quick launch / APK & JS mods), APK-mode scaling/replay-seek fix, and the PC 100p picto grid (`window.__mlLayoutPcPictos`). It is injected as one string by `executeJavaScript`, so it must stay a single self-contained file.
 - `scripts/extract-asar.js` — Zero-dependency Node.js ASAR extractor (`extractAsar(asar, dest, subDir?)`). Rejects unsafe entry names, skips `unpacked` and `link` entries.

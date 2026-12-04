@@ -2,12 +2,23 @@
 
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const crypto = require('crypto');
+const Module = require('module');
 const { pathToFileURL } = require('url');
-const { app, BrowserWindow, ipcMain } = require('electron');
+const electron = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell } = electron;
 const { ensurePcEnginePatched } = require('./engine-patch');
 
-const LOADER_VERSION = '0.3.1';
+const LOADER_VERSION = '0.4.3';
+
+const DEFAULT_CONFIG = {
+  startWindowed: true,
+  rememberWindowBounds: true,
+  enableDevTools: true,
+  showBadge: true,
+  windowBounds: null,
+};
 
 // Preserve original console methods before obfuscated elec-index.js overwrites them.
 const rawConsole = {
@@ -65,6 +76,76 @@ function createLogger() {
 }
 
 const logger = createLogger();
+
+function getConfigPath() {
+  return path.join(getModsDir(), 'modloader-config.json');
+}
+
+function loadConfig() {
+  const cfgPath = getConfigPath();
+  try {
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return { ...DEFAULT_CONFIG, ...parsed };
+      }
+    }
+  } catch (err) {
+    logger.warn(`Failed to parse ${cfgPath}, using defaults: ${err.message}`);
+  }
+  return { ...DEFAULT_CONFIG };
+}
+
+let loaderConfig = loadConfig();
+
+function saveConfig() {
+  try {
+    const modsDir = getModsDir();
+    fs.mkdirSync(modsDir, { recursive: true });
+    fs.writeFileSync(getConfigPath(), JSON.stringify(loaderConfig, null, 2), 'utf8');
+  } catch (err) {
+    logger.warn(`Failed to save modloader-config.json: ${err.message}`);
+  }
+}
+
+function isBoundsVisible(bounds) {
+  if (!bounds || typeof bounds.width !== 'number' || typeof bounds.height !== 'number') return false;
+  if (bounds.width < 640 || bounds.height < 480) return false;
+  try {
+    if (!screen || typeof screen.getAllDisplays !== 'function') return true;
+    const displays = screen.getAllDisplays();
+    if (!displays || !displays.length) return true;
+    const cx = (bounds.x || 0) + bounds.width / 2;
+    const cy = (bounds.y || 0) + bounds.height / 2;
+    return displays.some((d) => {
+      const a = d.workArea || d.bounds;
+      return cx >= a.x && cx <= a.x + a.width && cy >= a.y && cy <= a.y + a.height;
+    });
+  } catch (_) {
+    return true;
+  }
+}
+
+function readInstalledPcPacks() {
+  try {
+    const incredimodsDir = path.join(app.getPath('userData'), 'incredimods');
+    const localModsPath = path.join(incredimodsDir, 'localmods.json');
+    if (!fs.existsSync(localModsPath)) return [];
+    const list = JSON.parse(fs.readFileSync(localModsPath, 'utf8'));
+    if (!Array.isArray(list)) return [];
+    const apkVersionIds = new Set(apkMods.map((m) => String(m.versionId || '')));
+    return list.map((item) => ({
+      version: String(item.version),
+      name: item.name || `Mod ${item.version}`,
+      crew: item.crew || '',
+      sizeMB: item.size ? Math.round((item.size / (1024 * 1024)) * 10) / 10 : 0,
+      isApkRedirect: apkVersionIds.has(String(item.version)),
+    }));
+  } catch (err) {
+    logger.warn(`Failed to read localmods.json: ${err.message}`);
+    return [];
+  }
+}
 
 function discoverMods() {
   const modsDir = getModsDir();
@@ -219,7 +300,9 @@ function buildRendererPayload() {
 // ---------------------------------------------------------------------------
 const PC_SRC_DIR = path.resolve(__dirname, '../src');
 const PC_INDEX_URL = pathToFileURL(path.join(PC_SRC_DIR, 'index.html')).href;
+const PC_APP_BASE_URL = pathToFileURL(path.join(PC_SRC_DIR, 'app.html')).href;
 const PC_SRC_BASE_URL = pathToFileURL(PC_SRC_DIR).href.replace(/\/?$/, '/');
+const MODLOADER_PRELOAD_PATH = path.join(__dirname, 'preload.js');
 const BACKUP_INTERVAL_MS = 30 * 1000;
 
 const apkWindows = new Map(); // apkMod.id -> BrowserWindow
@@ -264,6 +347,7 @@ function apkWebPreferences(parent, apkMod) {
     preload: prefs.preload || (fs.existsSync(fallbackPreload) ? fallbackPreload : undefined),
     contextIsolation: prefs.contextIsolation !== false,
     nodeIntegration: false,
+    devTools: loaderConfig.enableDevTools !== false,
     partition: partitionFor(apkMod),
   };
   if (typeof prefs.sandbox === 'boolean') webPreferences.sandbox = prefs.sandbox;
@@ -414,19 +498,343 @@ function openApkWindow(apkMod, fromWin) {
   return win;
 }
 
+function registerModLoaderIpc() {
+  if (!ipcMain || typeof ipcMain.handle !== 'function') return;
+
+  ipcMain.handle('ml:get-config', () => ({ ...loaderConfig }));
+
+  ipcMain.handle('ml:update-config', (_event, patch) => {
+    if (patch && typeof patch === 'object') {
+      const allowed = ['startWindowed', 'rememberWindowBounds', 'enableDevTools', 'showBadge'];
+      for (const key of allowed) {
+        if (typeof patch[key] === 'boolean') loaderConfig[key] = patch[key];
+      }
+      saveConfig();
+    }
+    return { ...loaderConfig };
+  });
+
+  ipcMain.handle('ml:toggle-fullscreen', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return false;
+    const next = !win.isFullScreen();
+    win.setFullScreen(next);
+    return next;
+  });
+
+  ipcMain.handle('ml:reload-page', (event) => {
+    if (event.sender && !event.sender.isDestroyed()) {
+      event.sender.reload();
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('ml:toggle-devtools', (event) => {
+    const wc = event.sender;
+    if (!wc || wc.isDestroyed()) return false;
+    if (wc.isDevToolsOpened()) {
+      wc.closeDevTools();
+      return false;
+    }
+    wc.openDevTools({ mode: 'detach' });
+    return true;
+  });
+
+  ipcMain.handle('ml:open-path', async (_event, kind) => {
+    if (!shell || typeof shell.openPath !== 'function') return '';
+    let target = '';
+    if (kind === 'mods') target = getModsDir();
+    else if (kind === 'apkmods') target = getApkModsDir();
+    else if (kind === 'log') target = path.join(getModsDir(), 'modloader.log');
+    else if (kind === 'incredimods') target = path.join(app.getPath('userData'), 'incredimods');
+    if (!target) return '';
+    try {
+      if (kind !== 'log') fs.mkdirSync(target, { recursive: true });
+      return await shell.openPath(target);
+    } catch (err) {
+      logger.warn(`Failed to open path (${kind}): ${err.message}`);
+      return err.message;
+    }
+  });
+
+  ipcMain.handle('ml:get-pc-packs', () => readInstalledPcPacks());
+
+  if (typeof ipcMain.on === 'function') {
+    ipcMain.on('ml:get-pack-base-url', (event) => {
+      event.returnValue = packServerBaseUrl;
+    });
+    ipcMain.on('ml:log', (_event, level, msg) => {
+      const text = String(msg == null ? '' : msg).slice(0, 500);
+      if (level === 'error') logger.error(text);
+      else if (level === 'warn') logger.warn(text);
+      else logger.info(text);
+    });
+  }
+}
+
+let packServer = null;
+let packServerBaseUrl = '';
+const packServerToken = crypto.randomBytes(16).toString('hex');
+
+function startPackServer() {
+  if (packServer) return;
+  try {
+    packServer = http.createServer((req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      try {
+        const rawPath = String(req.url || '/').split(/[?#]/)[0];
+        if (!rawPath.startsWith('/userfile/')) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const rawSegs = rawPath.slice('/userfile/'.length).split('/');
+        if (rawSegs.length < 2 || rawSegs[0] !== packServerToken) {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+        const decoded = [];
+        for (const seg of rawSegs.slice(1)) {
+          const val = decodeURIComponent(seg);
+          if (val === '..' || val.includes('..')) {
+            res.writeHead(403);
+            res.end();
+            return;
+          }
+          decoded.push(val);
+        }
+
+        let subdir = '';
+        let file = '';
+        if (decoded.length === 1) {
+          file = decoded[0];
+        } else if (decoded.length === 2) {
+          subdir = decoded[0];
+          file = decoded[1];
+        } else {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+
+        if (!file || file.includes('/') || file.includes('\\')) {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+        const ext = path.extname(file).toLowerCase();
+        if (ext !== '.json' && ext !== '.txt') {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+
+        const userDataDir = path.resolve(app.getPath('userData'));
+        const normRoot = (userDataDir.endsWith(path.sep) ? userDataDir : userDataDir + path.sep).toLowerCase();
+        const target = path.resolve(userDataDir, subdir, file);
+        if (!target.toLowerCase().startsWith(normRoot)) {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+
+        if (!fs.existsSync(target)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const stat = fs.statSync(target);
+        if (stat.isDirectory()) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+
+        const isPack = subdir === 'incredimods' && /^\d+\.json$/i.test(file);
+        if (isPack) {
+          logger.info(`[PackHTTP] Serving ${subdir}/${file} (${(stat.size / 1048576).toFixed(2)} MB)`);
+        }
+
+        res.writeHead(200, {
+          'Content-Type': ext === '.json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+          'Content-Length': String(stat.size),
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+
+        const stream = fs.createReadStream(target);
+        stream.on('error', (err) => {
+          logger.error(`[PackHTTP] Stream error for ${subdir}/${file}: ${err.message}`);
+          if (!res.headersSent) res.writeHead(500);
+          res.destroy();
+        });
+        if (isPack) {
+          res.on('finish', () => {
+            logger.info(`[PackHTTP] Finished sending ${subdir}/${file}`);
+          });
+        }
+        res.on('close', () => {
+          if (!res.writableEnded && !stream.destroyed) {
+            if (isPack) logger.warn(`[PackHTTP] Client closed early for ${subdir}/${file}`);
+            stream.destroy();
+          }
+        });
+        stream.pipe(res);
+      } catch (err) {
+        logger.error(`[PackHTTP] Request failed (${req.url}): ${err.message}`);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }
+    });
+
+    packServer.on('error', (err) => {
+      logger.error(`[PackHTTP] Server error: ${err.message}`);
+      packServerBaseUrl = '';
+    });
+
+    packServer.listen(0, '127.0.0.1', () => {
+      const addr = packServer.address();
+      if (addr && typeof addr.port === 'number') {
+        packServerBaseUrl = `http://127.0.0.1:${addr.port}/userfile/${packServerToken}`;
+        logger.info(`[PackHTTP] Listening on http://127.0.0.1:${addr.port}`);
+      }
+    });
+    if (typeof packServer.unref === 'function') packServer.unref();
+  } catch (err) {
+    logger.error(`[PackHTTP] Failed to start server: ${err.message}`);
+    packServerBaseUrl = '';
+  }
+}
+
+function attachWindowBoundsPersistence(win) {
+  let saveTimer = null;
+  const persist = () => {
+    if (!loaderConfig.rememberWindowBounds) return;
+    if (win.isDestroyed() || win.__apkModId) return;
+    if (win.isFullScreen() || win.isMinimized()) return;
+    const maximized = win.isMaximized();
+    const bounds = maximized && typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
+    if (!bounds || bounds.width < 640 || bounds.height < 480) return;
+    loaderConfig.windowBounds = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized,
+    };
+    saveConfig();
+  };
+  const schedule = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(persist, 400);
+  };
+  win.on('resize', schedule);
+  win.on('move', schedule);
+  win.on('maximize', schedule);
+  win.on('unmaximize', schedule);
+  win.on('close', () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    persist();
+  });
+}
+
+function registerSessionBridgePreload(ses) {
+  if (!ses || !fs.existsSync(MODLOADER_PRELOAD_PATH)) return;
+  try {
+    if (typeof ses.registerPreloadScript === 'function') {
+      const existing = typeof ses.getPreloadScripts === 'function' ? ses.getPreloadScripts() : [];
+      if (!existing.some((s) => s && s.filePath === MODLOADER_PRELOAD_PATH)) {
+        ses.registerPreloadScript({ type: 'frame', filePath: MODLOADER_PRELOAD_PATH });
+      }
+    } else if (typeof ses.setPreloads === 'function') {
+      const existing = typeof ses.getPreloads === 'function' ? ses.getPreloads() : [];
+      if (!existing.includes(MODLOADER_PRELOAD_PATH)) {
+        ses.setPreloads([...existing, MODLOADER_PRELOAD_PATH]);
+      }
+    }
+  } catch (err) {
+    logger.warn(`Failed to register bridge preload on session: ${err.message}`);
+  }
+}
+
 function attachWindowHooks(win) {
   const wc = win.webContents;
   const pcIndexUrl = PC_INDEX_URL;
 
+  registerSessionBridgePreload(wc.session);
+
   // Constructor emits browser-window-created before __apkModId is set, so decide on the next tick.
   setImmediate(() => {
-    if (!pcWindow && !win.__apkModId) pcWindow = win;
+    if (!pcWindow && !win.__apkModId) {
+      pcWindow = win;
+      attachWindowBoundsPersistence(win);
+    }
+  });
+
+  wc.on('console-message', (event, level, message, line, sourceId) => {
+    // Support both Electron <=34 (event, level, message, line, sourceId) and >=35 ({ level, message, ... }).
+    let lvl = level;
+    let msg = message;
+    let srcLine = line;
+    let srcId = sourceId;
+    if (event && typeof event === 'object' && typeof event.message === 'string') {
+      lvl = event.level === 'error' ? 3 : event.level === 'warning' ? 2 : 0;
+      msg = event.message;
+      srcLine = event.lineNumber;
+      srcId = event.sourceId;
+    }
+    if (lvl >= 2) {
+      const tag = lvl >= 3 ? 'error' : 'warn';
+      const src = srcId ? ` (${srcId}:${srcLine})` : '';
+      logger[tag](`[Renderer] ${msg}${src}`);
+    }
+  });
+
+  wc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    logger.error(`[Renderer] did-fail-load (${errorCode}): ${errorDescription} — ${validatedURL}`);
+  });
+
+  wc.on('render-process-gone', (_event, details) => {
+    logger.error(`[Renderer] render-process-gone: reason=${details.reason}, exitCode=${details.exitCode}`);
   });
 
   wc.on('before-input-event', (event, input) => {
-    const isF12 = input.key === 'F12' && input.type === 'keyDown';
-    const isCtrlShiftI =
-      input.control && input.shift && input.key.toUpperCase() === 'I' && input.type === 'keyDown';
+    if (input.type !== 'keyDown') return;
+    const keyUpper = (input.key || '').toUpperCase();
+
+    // F11 or Alt+Enter: toggle fullscreen <-> windowed
+    const isF11 = input.key === 'F11';
+    const isAltEnter = input.alt && !input.control && !input.shift && input.key === 'Enter';
+    if (isF11 || isAltEnter) {
+      if (!win.isDestroyed()) {
+        win.setFullScreen(!win.isFullScreen());
+      }
+      event.preventDefault();
+      return;
+    }
+
+    // F5 or Ctrl+R: reload current page (quick recovery from stuck loads)
+    const isF5 = input.key === 'F5';
+    const isCtrlR = input.control && !input.alt && !input.shift && keyUpper === 'R';
+    if (isF5 || isCtrlR) {
+      wc.reload();
+      event.preventDefault();
+      return;
+    }
+
+    // F12 or Ctrl+Shift+I: toggle DevTools
+    const isF12 = input.key === 'F12';
+    const isCtrlShiftI = input.control && input.shift && keyUpper === 'I';
     if (isF12 || isCtrlShiftI) {
       if (wc.isDevToolsOpened()) {
         wc.closeDevTools();
@@ -483,8 +891,14 @@ function attachWindowHooks(win) {
             version: LOADER_VERSION,
             mods: modsPayload,
             apkMods: publicApkMods(),
+            pcPacks: readInstalledPcPacks(),
+            config: {
+              startWindowed: loaderConfig.startWindowed !== false,
+              showBadge: loaderConfig.showBadge !== false,
+            },
             isApkMode,
             pcIndexUrl,
+            pcAppBaseUrl: PC_APP_BASE_URL,
           })};
           ${bootstrapCode}
         })();`
@@ -492,6 +906,22 @@ function attachWindowHooks(win) {
       logger.info(`Injected ModLoader into renderer (${currentUrl}).`);
     } catch (err) {
       logger.error(`Renderer injection failed: ${err.stack || err.message}`);
+    }
+  });
+}
+
+registerModLoaderIpc();
+startPackServer();
+
+if (app && typeof app.on === 'function') {
+  app.on('will-quit', () => {
+    if (packServer) {
+      try {
+        packServer.close();
+      } catch (_) {
+        // Ignore close errors on quit
+      }
+      packServer = null;
     }
   });
 }
@@ -512,5 +942,56 @@ if (!app.commandLine.hasSwitch('arg')) {
 // Unlock >20 icons / configurable nbpolo in the PC engine before it loads (see engine-patch.js).
 ensurePcEnginePatched(PC_SRC_DIR, logger);
 
-// Hand off execution to the original Incredibox main script
-require('../src/elec-index.js');
+// Patch BrowserWindow options when elec-index.js creates the main PC window:
+//  - startWindowed: override hardcoded `fullscreen: true` so the game starts windowed
+//  - rememberWindowBounds: restore previous window size/position/maximized state
+//  - enableDevTools: override hardcoded `devTools: false` so F12 / Ctrl+Shift+I works
+//  - preload: wrap elec-preload.js with modloader/preload.js to expose __ML_BRIDGE__
+class PatchedBrowserWindow extends BrowserWindow {
+  constructor(options) {
+    const opts = options ? { ...options } : {};
+    let shouldMaximize = false;
+    if (loaderConfig.startWindowed !== false && opts.fullscreen === true) {
+      opts.fullscreen = false;
+      opts.resizable = true;
+      logger.info('Overriding fullscreen:true -> windowed start (startWindowed=true).');
+    }
+    if (loaderConfig.rememberWindowBounds !== false && isBoundsVisible(loaderConfig.windowBounds)) {
+      const b = loaderConfig.windowBounds;
+      opts.width = b.width;
+      opts.height = b.height;
+      if (typeof b.x === 'number' && typeof b.y === 'number') {
+        opts.x = b.x;
+        opts.y = b.y;
+      }
+      shouldMaximize = Boolean(b.maximized);
+    }
+    if (opts.webPreferences && typeof opts.webPreferences === 'object') {
+      opts.webPreferences = { ...opts.webPreferences };
+      if (loaderConfig.enableDevTools !== false) {
+        opts.webPreferences.devTools = true;
+      }
+    }
+    super(opts);
+    if (shouldMaximize && loaderConfig.startWindowed !== false) {
+      this.once('ready-to-show', () => {
+        if (!this.isDestroyed()) this.maximize();
+      });
+    }
+  }
+}
+
+// Hand off execution to the original Incredibox main script with patched electron.BrowserWindow
+const origModuleLoad = Module._load;
+const patchedElectron = Object.create(electron, {
+  BrowserWindow: { value: PatchedBrowserWindow, enumerable: true, configurable: true },
+});
+Module._load = function (request, parent, isMain) {
+  if (request === 'electron') return patchedElectron;
+  return origModuleLoad.apply(this, arguments);
+};
+try {
+  require('../src/elec-index.js');
+} finally {
+  Module._load = origModuleLoad;
+}
