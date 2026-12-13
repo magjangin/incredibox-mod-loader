@@ -47,9 +47,10 @@ $Res += "-resource:$LauncherExe,payload/launcher/Incredibox_steam.exe"
 
 # 4) Installer
 $Setup = Join-Path $OutDir "IncrediboxModLoader-Setup.exe"
+$InstallerCs = @(Get-ChildItem (Join-Path $RepoRoot "installer") -Filter "*.cs" | ForEach-Object { $_.FullName })
 $CscArgs = @("-nologo", "-codepage:65001", "-target:winexe", "-optimize+",
   "-r:System.Windows.Forms.dll", "-r:System.Drawing.dll", "-r:System.Web.Extensions.dll",
-  "-out:$Setup") + $Res + @($InfoCs, (Join-Path $RepoRoot "installer\IncrediboxModLoaderInstaller.cs"))
+  "-out:$Setup") + $Res + @($InfoCs) + $InstallerCs
 & $Csc @CscArgs
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
 
