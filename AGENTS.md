@@ -1,73 +1,36 @@
-# Incredibox ModLoader
+# Incredibox ModLoader (AGENTS.md)
+
+Steam PC용 Incredibox(v1.2.9) 비파괴 ModLoader(`LOADER_VERSION` 0.4.3), APK 모드 격리 실행기, Scratch `.sb3` → Incredimod 변환기 및 100-아이콘/10-폴로 매시업 빌더 프로젝트.  
+Unity가 아닌 Electron 기반(`electron-builder` NSIS 래퍼 내 `app-64.7z`, 난독화 JS `script.min.js` / `elec-index.js`)이며, Steam AppID `1545450` / BuildID `21134016`(`AutoUpdateBehavior 0`, 버전 고정 없음) · 설치 경로 `H:\steam\steamapps\common\Incredibox\Modded\` 기준으로 인게임 검증 완료(v0.4.3 V5, `6-Mod Mashup 120p` 120캐릭터 로딩 포함).
 
 ---
 
-## 1. Target Game & Version
-- **Game:** Incredibox (Steam PC, v1.2.9)
-- **Install Path:** `H:\steam\steamapps\common\Incredibox\Incredibox_steam.exe`
-- **Modded Runtime Path:** `H:\steam\steamapps\common\Incredibox\Modded\`
-- **Runtime:** Electron (`electron-builder` NSIS portable wrapper containing `$PLUGINSDIR\app-64.7z`, which holds `Incredibox.exe` + `resources\app.asar`)
-- **Electron Fuses:** `EnableEmbeddedAsarIntegrityValidation=disabled`, `OnlyLoadAppFromAsar=disabled`, `EnableNodeOptionsEnvironmentVariable=enabled`, `EnableNodeCliInspectArguments=enabled`, `RunAsNode=enabled`
-- **Version pinning: none.** Steam appid 1545450, buildid 21134016, `AutoUpdateBehavior 0` (auto-update ON); no DepotDownloader download and no `.acf` lock. An update restores the original `Incredibox_steam.exe` (re-run the installer / `setup-game.ps1`). If an update changes `script.min.js`, the engine patch (§3.0.4) checks that each pattern matches exactly once and otherwise leaves the vanilla script in place, so the game still starts (only >20-icon packs lose their layout).
-- **Runtime backend:** not Unity (no Mono / Il2Cpp). The game logic is obfuscated JavaScript: `resources\app\src\js\script.min.js` (obfuscator.io string array, see §3.0.2 for decoding) and `src/elec-index.js` (main process). Readable copies are made on demand in a scratch folder, never committed.
-- **ModLoader version:** `LOADER_VERSION` in `modloader/main.js` (0.4.3). The installer takes its assembly version from it, and the badge shows it.
+## 핵심 불변 규칙 (Always-On Invariants)
+1. **에이전트 게임 직접 실행 금지:** 에이전트는 테스트 목적으로 게임을 실행·종료·클릭하지 않는다. 빌드·배포·오프라인 검증까지만 수행하고 인게임 체크리스트를 사용자에게 인계한다.
+2. **`stableVersionId` 불변 & `renderer.js` 단일 파일 유지:** `scripts/lib/common.js`의 `stableVersionId`는 기존 `apkmod.json` 및 `incredimods/<versionId>.json`의 `app.html?v=` 리다이렉트 키이므로 절대 변경 금지. `modloader/renderer.js`는 `executeJavaScript` 단일 문자열로 주입되므로 자기완결적 단일 파일로 유지한다.
+3. **`modloader\` 전체 배포 & 샌드박스 `preload.js` 준수:** `main.js`가 `engine-patch.js` 등을 `require`하므로 수동 재배포 시 `modloader\*.js` 전체를 복사한다. `webPreferences.preload` 교체나 `require('path')` 사용 금지(순수 `electron`만 쓰는 `modloader/preload.js`를 `session.setPreloads`/`registerPreloadScript`로 등록).
+4. **오버레이 XSS 방어 & 대용량 JSON 스트리밍:** `renderer.js`의 모든 모드/APK 메타데이터는 `innerHTML` 전 `escapeHtml` 필수. 100 MB+ 팩은 동기 IPC(`sendSync`)·`registerStreamProtocol` 대신 토큰 보호 루프백 HTTP(`startPackServer()`) + `fetch` 사용(`res.on('close')` + `!res.writableEnded`).
+5. **팩 설치 시 게임 종료 확인 & 백업 보존:** `import-apk.js`·`sb3-to-incredimod`·`build-100p-mod.js`는 `Incredibox*` 실행 중 설치를 거부한다(`--force` 예외). `localmods.json.bak-<timestamp>`는 파일명 시각 기준 최신 5개를 보존하고, `unpack-apk-mod.js` 재실행 시 `saves/`·`restore/`는 유지한다.
+6. **작업물 분리 & `tar` 실행 주의:** `.sb3`/변환 에셋·난독화 해제 사본은 레포 밖(`H:\source\incredibox-work\`)에만 두고 커밋 금지. Git Bash의 GNU `tar`는 `H:` 경로를 못 읽으므로 `System32\tar.exe`(bsdtar) 또는 PowerShell에서 실행한다.
 
 ---
 
-## 2. Design & Rationale
-- **Bootstrap Approach (Method A):** Unpacks `app-64.7z` once into `Modded\` and unpacks `resources\app.asar` (985 files) to `resources\app\` (renaming `app.asar` to `app.asar.bak`). This avoids 204MB self-extraction on every launch and allows direct modification without ASAR repacking.
-- **Entry Hook & Steam Bypass:** `resources\app\package.json` `"main"` is changed from `src/elec-index.js` to `modloader/main.js`, which preserves `console` methods before `src/elec-index.js` obfuscation overwrites them, sets `PORTABLE_EXECUTABLE_DIR` and `--arg=arp` (`btoa(electron.vars.arg) === "YXJw"` required by `script.min.js`), scans `Mods/` and `ApkMods/` next to `Incredibox.exe`, attaches `BrowserWindow` hooks (`F12` / `Ctrl+Shift+I` DevTools + `dom-ready` renderer injection + `app.html?v=<versionId>` auto-redirect to unpacked APK mods), and then `require('../src/elec-index.js')`.
-- **APK Mod Playback (100-char / 10-polo):** vanilla PC Incredibox v1.2.9 hardcodes 20 icons and 7 polos in `script.min.js` (since ModLoader 0.3.0 the engine patch in §3.0.4 lifts that for PC packs; APK mods still run their own engine). `unpack-apk-mod.js` extracts `assets/www/` (neutralizing `cordova.js` so `DOMContentLoaded` runs on desktop) into `Modded\ApkMods\<ModName>\`. `modloader/renderer.js` provides `F10` launch/return controls, 90% default screen scaling, a 20×5 centered picto grid with 5-icon group gaps (`layoutApkPictos`), and (0.3.1) a home-screen "back to PC" button (`addApkHomeBackButton`, §3.0.1).
+## 빌드 · 테스트 · 실행
+- **단일 EXE 인스톨러 빌드 (`modloader\` 수정 후 재빌드 필수):** `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1` → `build\IncrediboxModLoader-Setup.exe` (`--install|--uninstall|--status [--game-dir <dir>] [--target <dir>] [--no-launcher]`)
+- **개발자 설치 / 로더 빠른 재배포:** `powershell -ExecutionPolicy Bypass -File "h:\source\repos\incredibox\scripts\setup-game.ps1"` / `modloader\*.js` → `H:\steam\steamapps\common\Incredibox\Modded\resources\app\modloader\`
+- **게임 실행 경로(사용자 확인용):** `H:\steam\steamapps\common\Incredibox\Modded\Incredibox.exe` (Steam `Incredibox_steam.exe` 런처가 자동 연결, `Shift` 유지 시 원본 실행)
+- **컨버터/매시업 CLI (게임 종료 상태):**
+  - `.sb3` → PC 팩: `node scripts\sb3-to-incredimod\convert.js "<project.sb3>" --work H:\source\incredibox-work\<name> --install`
+  - 100p/120p 매시업: `node scripts\build-100p-mod.js <config.json> --install`
+  - APK → PC 팩 / 언팩: `node scripts\import-apk.js "<mod.apk>"` / `node scripts\unpack-apk-mod.js "<mod.apk>"`
 
 ---
 
-## 3. Key Files
-- `modloader/main.js` — Main-process bootstrap, `Mods/` scanner, logger (`Mods/modloader.log`), DevTools shortcut, and renderer injector.
-- `modloader/engine-patch.js` — PC engine patch (V5) for >20 icons / configurable `nbpolo`, async loopback HTTP `userData` streaming, `transitionend`/`animationend` fallback timers, and safe `m4` completion (§3.0.4). Pure `patchEngineSource(text)` + `ensurePcEnginePatched(srcDir, logger)`, called by `main.js` before `elec-index.js` loads. `main.js` `require`s it, so every deploy must copy the whole `modloader\` folder (setup and installer both do).
-- `modloader/preload.js` — Sandbox-safe preload (uses only `require('electron')`) registered via `session.setPreloads` / `registerPreloadScript` alongside the game's original `src/elec-preload.js` to expose `window.__ML_BRIDGE__` IPC helpers.
-- `modloader/renderer.js` — Renderer `window.IncrediboxModLoader` API, CSS/JS mod executor, bottom-left badge (toggleable), `F10` overlay (windowed-start / badge / fullscreen / reload / DevTools / folder shortcuts / PC packs quick launch / APK & JS mods), APK-mode scaling/replay-seek fix, and the PC 100p picto grid (`window.__mlLayoutPcPictos`). It is injected as one string by `executeJavaScript`, so it must stay a single self-contained file.
-- `scripts/extract-asar.js` — Zero-dependency Node.js ASAR extractor (`extractAsar(asar, dest, subDir?)`). Rejects unsafe entry names, skips `unpacked` and `link` entries.
-- `scripts/setup-game.ps1` — Automated extractor/installer using Bandizip (`bz.exe`) + Node.js. `-GameDir` auto-detects via `HKCU\Software\Valve\Steam\SteamPath` + `steamapps\libraryfolders.vdf`; `-TargetDir` defaults to `<GameDir>\Modded`; `-Bandizip` defaults to `$env:BANDIZIP` > Program Files > PATH.
-- `scripts/lib/common.js` — Shared `stableVersionId` / `parseAppJs` / `findBandizip` / `findGameDir` / `findModdedDir` (env overrides: `BANDIZIP`, `INCREDIBOX_DIR`), data-URL helpers, `isGameRunning()` and `installIncredimod()` (§3.1). **`stableVersionId` must never change**: existing `apkmod.json` `versionId`s (e.g. `Armed` = 9533019) and imported `incredimods/<versionId>.json` depend on it for the `app.html?v=` redirect.
-- `scripts/import-apk.js` — Converts Android Incredibox mod APKs (`assets/www/asset-v*`) into PC `incredimods/<versionId>.json` + `localmods.json` entries under `%APPDATA%\Incredibox\incredimods\`. Keeps the APK's `nbpolo`. Refuses while the game runs (`--force` overrides).
-- `scripts/unpack-apk-mod.js` — Extracts full `assets/www/` from Android mod APKs into `Modded\ApkMods\<ModName>\` for 100-character / custom-engine playback via the ModLoader `F10` overlay.
-- `scripts/sb3-to-incredimod/` — Converts a Sprunki-style Scratch `.sb3` into a PC incredimod: Scratch timeline interpreter, headless-Edge SVG rendering, ffmpeg A/B loops, and the pack installer.
-- `scripts/build-100p-mod.js` — Multi-mod 100-character / 10-polo incredimod builder combining PC incredimods, APKs, ASAR ZIPs, and unpacked dirs into one unified-BPM pack. Config template: `scripts/build-100p-mod.example.json` (§3.0.4).
-- `installer/IncrediboxModLoaderInstaller.cs` + `scripts/build-installer.ps1` — Single-exe GUI/CLI installer (no Node/Bandizip needed on Windows 11), see §3.0.0.
-- `launcher/IncrediboxLauncher.cs` — Steam `Incredibox_steam.exe` replacement that starts `Modded\Incredibox.exe`.
-- `mods-example/hello-mod/` — Sample mod manifest (`mod.json`) and `renderer.js`.
-
----
-
-## 4. Build / Deploy Command
-Single-exe installer (for users): `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1` → `build\IncrediboxModLoader-Setup.exe` (GUI, or `--install|--uninstall|--status [--game-dir <dir>] [--target <dir>] [--no-launcher]`). Rebuild it after any change in `modloader\` (the loader files are embedded). Offline test: a fake game dir under `H:\source\incredibox-work\` with a **hardlink** to `Incredibox_steam.original.exe` plus a copy of the launcher `Incredibox_steam.exe`, then `--install --game-dir <dir>` and `--status`; delete the dir afterwards (removing a hardlink does not touch the original).
-
-Script install (dev):
-```powershell
-powershell -ExecutionPolicy Bypass -File "h:\source\repos\incredibox\scripts\setup-game.ps1"
-```
-Launch: `H:\steam\steamapps\common\Incredibox\Modded\Incredibox.exe`
-
-sb3 → incredimod (close the game first):
-```powershell
-node scripts\sb3-to-incredimod\convert.js "C:\path\project.sb3" --work H:\source\incredibox-work\<name> --install
-```
-
-100-char / 10-polo mashup builder (close the game first; needs ffmpeg + Python/Pillow; start from `scripts\build-100p-mod.example.json`):
-```powershell
-node scripts\build-100p-mod.js H:\source\incredibox-work\mashup-100p\config.json --install
-```
-
-APK → PC incredimod (close the game first; needs Bandizip):
-```powershell
-node scripts\import-apk.js "C:\path\mod.apk"
-```
-
----
-
-## 주제별 상세 문서 (`docs/handover/`)
-
-| 문서 | 언제 읽는가 |
+## 상세 문서 라우팅 (`docs/handover/`)
+| 문서 | 내용 및 참조 시점 |
 |---|---|
-| [subsystems.md](docs/handover/subsystems.md) | Steam 런처, 단일 exe 인스톨러, APK 모드 격리, PC 포맷, `.sb3` 변환, 100-Icon/10-Polo 엔진 패치를 볼 때 |
-| [gotchas-and-history.md](docs/handover/gotchas-and-history.md) | 규약/주의점, 검증 상태, 실패한 시도(Dead Ends), 다음 계획을 볼 때 |
+| [architecture-and-files.md](docs/handover/architecture-and-files.md) | 대상 게임/버전/Electron Fuses, 부트스트랩 설계(Method A), 주요 파일 14종 상세, 전체 빌드·오프라인 테스트 명령 |
+| [subsystems.md](docs/handover/subsystems.md) | Steam 런처, 단일 EXE 인스톨러, APK 스토리지 격리·복구·홈 복귀 버튼, PC 포맷 리버싱, `.sb3` 변환기, V5 100p 엔진 패치·매시업 인덱스 |
+| [gotchas-and-history.md](docs/handover/gotchas-and-history.md) | 컨벤션/주의점, 검증 상태 및 기법, 실패 이력(Dead Ends), 버전별 완료·후속 계획 |
+| [README.md](README.md) | 프로젝트 사용자 개요 및 기본 안내 |
+| [scripts/sb3-to-incredimod/README.md](scripts/sb3-to-incredimod/README.md) | Scratch `.sb3` → Incredimod 변환 파이프라인 세부 문서 |
