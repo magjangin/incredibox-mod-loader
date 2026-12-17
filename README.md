@@ -1,3 +1,5 @@
+[한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
 # Incredibox ModLoader
 
 **Incredibox PC(Steam) 버전용 모드 로더**입니다.
