@@ -1,6 +1,6 @@
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-> この文書は韓国語 README の翻訳です。リンク先のドキュメントは韓国語で書かれています。
+> この文書は韓国語 README の翻訳です。（`AGENTS.md` は韓国語で書かれています。）
 
 # Incredibox ModLoader
 
@@ -130,7 +130,7 @@ node scripts\sb3-to-incredimod\convert.js "<作品.sb3>" --work "<リポジト�
 
 `config.js` がなければ作品を解析して自動で作成します（テンポ、スロット間隔、背景、カバー、キャラクター名）。原作者・出典など `TODO` と表示された行は確認してください。ゲームが起動している間はインストールを拒否します（ゲームが `localmods.json` を上書きするため）。
 
-> リミックスを許可している作品だけを変換し、原作者のクレジットを残してください。元作品のファイルや変換結果はリポジトリに上げないでください。詳しくは: [scripts/sb3-to-incredimod/README.md](scripts/sb3-to-incredimod/README.md)
+> リミックスを許可している作品だけを変換し、原作者のクレジットを残してください。元作品のファイルや変換結果はリポジトリに上げないでください。詳しくは: [scripts/sb3-to-incredimod/README.ja.md](scripts/sb3-to-incredimod/README.ja.md)
 
 ## 100 キャラクター / 10 ポロのマッシュアップ（PC 版）
 
