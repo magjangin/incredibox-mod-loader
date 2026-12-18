@@ -1,3 +1,5 @@
+[한국어](README.ko.md) · [English](README.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
 # sb3 → Incredibox incredimod
 
 Converts a **Sprunki-style Scratch project** (`.sb3`; Cocrea / Scratch) into an Incredibox PC incredimod. The result shows up under **IMPORTED** in the game.

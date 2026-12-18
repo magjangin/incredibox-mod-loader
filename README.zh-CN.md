@@ -1,6 +1,6 @@
 [한국어](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-> 本文是韩文 README 的翻译。链接的文档均为韩文。
+> 本文是韩文 README 的翻译。（`AGENTS.md` 为韩文。）
 
 # Incredibox ModLoader
 
@@ -130,7 +130,7 @@ node scripts\sb3-to-incredimod\convert.js "<作品.sb3>" --work "<仓库外的�
 
 如果没有 `config.js`，会分析作品并自动生成（节奏、槽位间隔、背景、封面、角色名）。原作者、出处等标记为 `TODO` 的行请确认。游戏运行时会拒绝安装（因为游戏会覆盖 `localmods.json`）。
 
-> 只转换允许改编（remix）的作品，并保留原作者署名。不要把原作文件和转换结果上传到仓库。详细内容：[scripts/sb3-to-incredimod/README.md](scripts/sb3-to-incredimod/README.md)
+> 只转换允许改编（remix）的作品，并保留原作者署名。不要把原作文件和转换结果上传到仓库。详细内容：[scripts/sb3-to-incredimod/README.zh-CN.md](scripts/sb3-to-incredimod/README.zh-CN.md)
 
 ## 100 角色 / 10 Polo 混搭（PC 版）
 

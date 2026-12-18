@@ -128,7 +128,7 @@ node scripts\sb3-to-incredimod\convert.js "<작품.sb3>" --work "<저장소 밖 
 
 `config.js`가 없으면 작품을 분석해 자동으로 만듭니다(템포, 슬롯 간격, 배경, 커버, 캐릭터 이름). 원작자·출처처럼 `TODO`로 표시된 줄은 확인해 주세요. 게임이 켜져 있으면 설치를 거부합니다(게임이 `localmods.json`을 덮어쓰기 때문).
 
-> 리믹스를 허용한 작품만 변환하고, 원작자 크레딧을 남기세요. 원작 파일과 변환 결과물은 저장소에 올리지 마세요. 자세한 내용: [scripts/sb3-to-incredimod/README.md](scripts/sb3-to-incredimod/README.md)
+> 리믹스를 허용한 작품만 변환하고, 원작자 크레딧을 남기세요. 원작 파일과 변환 결과물은 저장소에 올리지 마세요. 자세한 내용: [scripts/sb3-to-incredimod/README.ko.md](scripts/sb3-to-incredimod/README.ko.md)
 
 ## 100캐릭터 / 10폴로 매시업 (PC판)
 
